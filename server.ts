@@ -2,6 +2,9 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
+import { automationQueue } from "./src/server/automationQueue";
+import { handleMcpJsonRpc, validateMcpAuth, MCP_DEFAULT_API_KEY } from "./src/server/mcpHandler";
+import { MCP_TOOLS } from "./src/server/mcpTools";
 
 const app = express();
 const PORT = 3000;
@@ -795,6 +798,172 @@ Provide:
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
+});
+
+// ==========================================
+// MODEL CONTEXT PROTOCOL (MCP) & AUTOMATION
+// ==========================================
+
+// MCP Server JSON-RPC 2.0 Endpoint for Antigravity / Agents
+app.post("/api/mcp", async (req, res) => {
+  if (!validateMcpAuth(req)) {
+    return res.status(401).json({
+      jsonrpc: "2.0",
+      id: req.body?.id || null,
+      error: { code: -32001, message: "Unauthorized: Invalid or missing API key" },
+    });
+  }
+
+  const response = await handleMcpJsonRpc(req.body);
+  return res.json(response);
+});
+
+// MCP Discovery & Health
+app.get("/api/mcp", (req, res) => {
+  return res.json({
+    status: "active",
+    protocol: "Model Context Protocol (JSON-RPC 2.0)",
+    serverName: "amazon-kdp-book-automation-mcp",
+    version: "1.0.0",
+    defaultApiKey: MCP_DEFAULT_API_KEY,
+    toolsAvailable: MCP_TOOLS.map((t) => t.name),
+    endpoints: {
+      jsonRpc: "/api/mcp",
+      sse: "/api/mcp/sse",
+      config: "/api/mcp/config",
+      automationStatus: "/api/automation/status",
+    },
+  });
+});
+
+// MCP Server-Sent Events (SSE) Transport
+app.get("/api/mcp/sse", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+
+  const endpointUrl = `${req.protocol}://${req.get("host")}/api/mcp`;
+  res.write(`event: endpoint\ndata: ${endpointUrl}\n\n`);
+
+  automationQueue.addLog({
+    level: "info",
+    source: "antigravity_mcp",
+    message: "MCP SSE client connected to /api/mcp/sse",
+  });
+
+  req.on("close", () => {
+    // client disconnected
+  });
+});
+
+// MCP Configuration for Antigravity, Claude Desktop, Cursor
+app.get("/api/mcp/config", (req, res) => {
+  const host = req.get("host") || "localhost:3000";
+  const protocol = req.protocol || "http";
+  const baseUrl = `${protocol}://${host}`;
+
+  const antigravityConfig = {
+    mcpServers: {
+      amazon_kdp_generator: {
+        url: `${baseUrl}/api/mcp`,
+        type: "http",
+        headers: {
+          Authorization: `Bearer ${MCP_DEFAULT_API_KEY}`,
+        },
+      },
+    },
+  };
+
+  const claudeDesktopConfig = {
+    mcpServers: {
+      amazon_kdp_publisher: {
+        command: "npx",
+        args: [
+          "-y",
+          "mcp-remote",
+          `${baseUrl}/api/mcp`,
+          "--header",
+          `Authorization: Bearer ${MCP_DEFAULT_API_KEY}`,
+        ],
+      },
+    },
+  };
+
+  return res.json({
+    baseUrl,
+    apiKey: MCP_DEFAULT_API_KEY,
+    antigravityConfig,
+    claudeDesktopConfig,
+    tools: MCP_TOOLS,
+  });
+});
+
+// Automation Status & Queue
+app.get("/api/automation/status", (req, res) => {
+  return res.json(automationQueue.getStatus());
+});
+
+// Run 10-Book Production Batch
+app.post("/api/automation/run-batch", async (req, res) => {
+  try {
+    const count = Number(req.body.count) || 10;
+    const { executeMcpTool } = await import("./src/server/mcpTools");
+    const result = await executeMcpTool("kdp_run_daily_automation", { count });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Stage a Book into Queue
+app.post("/api/automation/stage", (req, res) => {
+  try {
+    const book = req.body;
+    if (!book || !book.title) {
+      return res.status(400).json({ error: "Book title and details are required" });
+    }
+    automationQueue.stageBook(book);
+    return res.json({ success: true, status: automationQueue.getStatus() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Remove Book from Staged Queue
+app.delete("/api/automation/books/:id", (req, res) => {
+  try {
+    automationQueue.removeBook(req.params.id);
+    return res.json({ success: true, status: automationQueue.getStatus() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Clear Staged Queue
+app.post("/api/automation/clear", (req, res) => {
+  try {
+    automationQueue.clearQueue();
+    return res.json({ success: true, status: automationQueue.getStatus() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Download Amazon KDP Browser Auto-Fill Script
+app.get("/api/automation/download-script", (req, res) => {
+  const bookId = req.query.bookId as string | undefined;
+  const scriptContent = automationQueue.generateKdpAutoFillScript(bookId);
+  res.setHeader("Content-Type", "application/javascript");
+  res.setHeader("Content-Disposition", 'attachment; filename="kdp-autofill-script.user.js"');
+  return res.send(scriptContent);
+});
+
+// Download Batch Manifest JSON
+app.get("/api/automation/download-manifest", (req, res) => {
+  const status = automationQueue.getStatus();
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Disposition", 'attachment; filename="kdp-daily-batch-manifest.json"');
+  return res.json(status);
 });
 
 async function startServer() {

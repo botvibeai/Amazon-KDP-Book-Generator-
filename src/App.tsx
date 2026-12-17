@@ -13,6 +13,7 @@ import { QualityValidator } from './components/QualityValidator';
 import { MetadataJsonExport } from './components/MetadataJsonExport';
 import { KdpIntelligenceRadar } from './components/KdpIntelligenceRadar';
 import { CloudLibraryModal } from './components/CloudLibraryModal';
+import { AutomationHub } from './components/AutomationHub';
 import { useFirebase } from './firebase/FirebaseContext';
 import { KDPBook, BookType, KDPMetadata, KDPCoverSpec } from './types';
 import {
@@ -39,7 +40,8 @@ import {
   Bookmark,
   BadgePercent,
   Radio,
-  Globe
+  Globe,
+  Bot
 } from 'lucide-react';
 
 const STORAGE_KEY = 'kdp_studio_active_session';
@@ -49,7 +51,7 @@ export default function App() {
   // Initialize with the 100-page kids coloring book preset as the starting showcase
   const [currentBook, setCurrentBook] = useState<KDPBook>(createColoringBookPreset());
   const [activeTab, setActiveTab] = useState<
-    'interior' | 'cover' | 'radar' | 'seo' | 'coverStudio' | 'pricing' | 'batch' | 'presets' | 'validator' | 'jsonExport' | 'export'
+    'interior' | 'cover' | 'radar' | 'seo' | 'coverStudio' | 'pricing' | 'batch' | 'presets' | 'validator' | 'jsonExport' | 'export' | 'mcpAutomation'
   >('interior');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -116,6 +118,93 @@ export default function App() {
       setErrorMessage('No previous session data found in local storage.');
     } catch (e) {
       setErrorMessage('Failed to restore previous session from local storage.');
+    }
+  };
+
+  // Load an automated staged book from MCP into the interactive studio
+  const handleLoadStagedBookIntoWorkspace = (staged: any) => {
+    try {
+      const generated = generateProceduralBook(staged.niche, staged.pageCount || 100, (staged.bookType || 'tracker') as BookType, true);
+      const converted: KDPBook = {
+        ...generated,
+        id: staged.id,
+        interiorSpec: {
+          ...generated.interiorSpec,
+          trimWidthInches: staged.trimSize?.includes('8.5') ? 8.5 : 6,
+          trimHeightInches: staged.trimSize?.includes('8.5') ? 11 : 9,
+          paperType: staged.paperType || 'white',
+        },
+        metadata: {
+          ...generated.metadata,
+          title: staged.title,
+          subtitle: staged.subtitle,
+          author: staged.author,
+          keywords: staged.keywords || generated.metadata.keywords,
+          categories: (staged.categories && staged.categories.length >= 2 ? [staged.categories[0], staged.categories[1]] : generated.metadata.categories) as [string, string],
+          descriptionHtml: staged.descriptionHtml || generated.metadata.descriptionHtml,
+          listPriceUSD: staged.priceUSD || 11.99,
+          estimatedRoyaltyUSD: staged.royaltyUSD || 4.84,
+        },
+        coverSpec: {
+          ...generated.coverSpec,
+          frontTitle: (staged.title || '').slice(0, 45).toUpperCase(),
+          frontSubtitle: staged.subtitle,
+          authorName: staged.author,
+          spineWidthInches: staged.spineWidthInches || 0.27,
+          primaryColor: staged.coverSummary?.primaryColor || '#0f172a',
+          accentColor: staged.coverSummary?.accentColor || '#f59e0b',
+        },
+      };
+      setCurrentBook(converted);
+      setActiveTab('interior');
+      setSuccessMessage(`Loaded "${staged.title}" into workspace editor!`);
+      setTimeout(() => setSuccessMessage(null), 5000);
+    } catch (e) {
+      console.error('Error loading staged book:', e);
+    }
+  };
+
+  // Stage current workspace book into today's 10-book queue
+  const handleStageCurrentBook = async () => {
+    try {
+      const payload = {
+        id: currentBook.id,
+        niche: currentBook.metadata.categories?.[0] || 'Low Content KDP',
+        title: currentBook.metadata.title,
+        subtitle: currentBook.metadata.subtitle,
+        author: currentBook.metadata.author,
+        bookType: currentBook.bookType,
+        pageCount: currentBook.pages.length,
+        trimSize: `${currentBook.interiorSpec.trimWidthInches} x ${currentBook.interiorSpec.trimHeightInches}`,
+        paperType: currentBook.interiorSpec.paperType,
+        spineWidthInches: currentBook.coverSpec.spineWidthInches,
+        totalCoverWidthInches: currentBook.coverSpec.totalWidthInches,
+        totalCoverHeightInches: currentBook.coverSpec.totalHeightInches,
+        priceUSD: currentBook.metadata.listPriceUSD,
+        royaltyUSD: currentBook.metadata.estimatedRoyaltyUSD,
+        categories: currentBook.metadata.categories,
+        keywords: currentBook.metadata.keywords,
+        descriptionHtml: currentBook.metadata.descriptionHtml,
+        coverSummary: {
+          titleText: currentBook.coverSpec.frontTitle,
+          primaryColor: currentBook.coverSpec.primaryColor,
+          accentColor: currentBook.coverSpec.accentColor,
+          styleTheme: currentBook.coverSpec.themeArtStyle,
+        },
+      };
+
+      const res = await fetch('/api/automation/stage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        setSuccessMessage(`Staged "${currentBook.metadata.title}" into today's 10-book queue!`);
+        setTimeout(() => setSuccessMessage(null), 5000);
+      }
+    } catch (e) {
+      console.error('Failed to stage current book:', e);
     }
   };
 
@@ -379,6 +468,7 @@ export default function App() {
   };
 
   const navTabs = [
+    { id: 'mcpAutomation' as const, label: 'Antigravity MCP & 10/Day Agent', badge: 'Autonomous', icon: Bot },
     { id: 'radar' as const, label: 'KDP Live Radar', badge: 'Google Search', icon: Radio },
     { id: 'interior' as const, label: 'Interior (8.5×11)', count: `${currentBook.pages.length}p`, icon: BookOpen },
     { id: 'cover' as const, label: 'Full-Wrap Cover', count: `${currentBook.coverSpec.spineWidthInches}"`, icon: Layers },
@@ -405,6 +495,7 @@ export default function App() {
         lastSavedTime={lastSavedTime}
         onOpenRadar={() => setActiveTab('radar')}
         onOpenCloudLibrary={() => setIsCloudLibraryOpen(true)}
+        onOpenAutomation={() => setActiveTab('mcpAutomation')}
       />
 
       {/* Main Container */}
@@ -537,6 +628,13 @@ export default function App() {
           {activeTab === 'validator' && <QualityValidator book={currentBook} />}
           {activeTab === 'jsonExport' && <MetadataJsonExport book={currentBook} />}
           {activeTab === 'export' && <ExportCenter book={currentBook} />}
+          {activeTab === 'mcpAutomation' && (
+            <AutomationHub
+              currentBook={currentBook}
+              onLoadBookIntoWorkspace={handleLoadStagedBookIntoWorkspace}
+              onStageCurrentBook={handleStageCurrentBook}
+            />
+          )}
         </div>
 
       </main>

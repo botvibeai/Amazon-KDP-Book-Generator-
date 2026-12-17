@@ -22,6 +22,7 @@ interface HeaderProps {
   lastSavedTime?: string | null;
   onOpenRadar?: () => void;
   onOpenCloudLibrary: () => void;
+  onOpenAutomation?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -33,6 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
   lastSavedTime,
   onOpenRadar,
   onOpenCloudLibrary,
+  onOpenAutomation,
 }) => {
   const { user, cloudBooks, isSavingToCloud } = useFirebase();
 
@@ -80,6 +82,19 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="ml-1 w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
               )}
             </button>
+
+            {/* Antigravity MCP Server & 10/Day Hub Button */}
+            {onOpenAutomation && (
+              <button
+                onClick={onOpenAutomation}
+                title="Antigravity Model Context Protocol (MCP) Server & 10/Day Production Hub"
+                className="inline-flex items-center px-2.5 sm:px-3 py-1.5 text-xs font-bold rounded-lg text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 shadow-2xs transition-colors cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
+                <span className="hidden sm:inline">MCP Agent (10/Day)</span>
+                <span className="sm:hidden">MCP</span>
+              </button>
+            )}
 
             {/* Live KDP Radar Quick Button */}
             {onOpenRadar && (
